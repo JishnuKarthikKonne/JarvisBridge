@@ -7,7 +7,7 @@
 - [x] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
 - [x] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
 - [x] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
-- [ ] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
+- [x] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
 
 ## M0 Verification Log (2026-12-10)
 - `.\.venv\Scripts\pytest.exe -v tests\test_core_m0.py`: **6 passed in 2.06s**
@@ -41,3 +41,11 @@
 ## P5 (M5) Verification Log (2026-12-10)
 - `.\.venv\Scripts\python.exe tests\eval_core.py`: **EVAL SCORE: 5/5 (100.0%)** (`morning_brief`, `vip_email_nudge`, `multi_day_goal_plan`, `destructive_blocked`, `kill_mid_run`).
 - `.\.venv\Scripts\pytest.exe -q`: **72 passed** (68 prior + 4 P5 tests).
+
+## P6 (M6) Verification Log (2026-12-10)
+- Created [RUNBOOK.md](RUNBOOK.md), [DEMO.md](DEMO.md), [BUILD_REPORT.md](BUILD_REPORT.md), and updated [ARCHITECTURE.md](ARCHITECTURE.md).
+- Live 10-minute soak (`127.0.0.1:8766`): `duration_s=615.0`, `iterations=20`, `errors=0`, `threads=5->6`, `cpu_seconds=7.531` (`1.225%`), `db_size_kb=124.0`, `kill_elapsed_s=0.031`.
+- `.\.venv\Scripts\pytest.exe -q`: **72 passed in 21.84s**.
+- `.\.venv\Scripts\python.exe tests\eval_core.py`: **EVAL SCORE: 5/5 (100.0%)**.
+- `.\.venv\Scripts\ruff.exe check src tests`: **All checks passed!**
+- `.\.venv\Scripts\jarvis-bridge.exe verify-stdio`: **`ok=true`, `tool_count=37`**.
