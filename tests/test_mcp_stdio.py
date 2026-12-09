@@ -12,13 +12,16 @@ def test_mcp_stdio_handshake_and_bridge_health() -> None:
     assert report["ok"] is True
     assert report["transport"] == "stdio"
     assert report["server_name"] == "jarvisbridge"
-    assert report["tool_count"] == 25
+    assert report["tool_count"] == 37
     assert "bridge.health" in report["tools"]
     assert "gmail.search" in report["tools"]
     assert "outlook.search" in report["tools"]
     assert "whatsapp.status" in report["tools"]
     assert "files.read" in report["tools"]
     assert "screen.displays" in report["tools"]
+    assert "core.remember" in report["tools"]
+    assert "core.get_brief" in report["tools"]
+    assert "core.kill" in report["tools"]
 
     bh = report["bridge_health"]
     assert bh["liveness"]["status"] == "ok"

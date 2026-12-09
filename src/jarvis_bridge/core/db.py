@@ -165,6 +165,12 @@ class CoreDatabase:
             conn.execute("PRAGMA journal_mode = WAL;")
             current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             if current_version == 0:
+                existing_memories = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'"
+                ).fetchone()
+                if existing_memories is not None:
+                    for _target_version, fn in MIGRATIONS:
+                        fn(conn)
                 conn.executescript(sql)
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             else:

@@ -17,6 +17,17 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from jarvis_bridge.adapters.base import BridgeAdapter
 from jarvis_bridge.app import build_runtime_components, create_app
 from jarvis_bridge.config import load_config
+from jarvis_bridge.core.audit import AuditLogger
+from jarvis_bridge.core.brief import BriefWriter, SecondBrainReader
+from jarvis_bridge.core.db import CoreDatabase
+from jarvis_bridge.core.embeddings import EmbeddingClient
+from jarvis_bridge.core.kill_switch import KillSwitch
+from jarvis_bridge.core.llm import LlmClient
+from jarvis_bridge.core.loop import AgentLoop
+from jarvis_bridge.core.mcp_tools import CoreMcpContext
+from jarvis_bridge.core.memory import MemoryStore
+from jarvis_bridge.core.suggestions import SuggestionEngine
+from jarvis_bridge.core.tools import ToolRegistry
 from jarvis_bridge.credentials import CredentialStore
 from jarvis_bridge.diagnostics.audio import run_audio_diagnostics, run_audio_events_harness
 from jarvis_bridge.diagnostics.hotkeys import run_hotkey_diagnostics
@@ -207,6 +218,72 @@ def main(argv: Sequence[str] | None = None) -> int:
             adapters=adapters,
         )
         logger = configure_logging(cfg.logging, bridge_root=cfg.bridge_root)
+        schema_file = cfg.bridge_root / "SCHEMA.sql"
+        db = CoreDatabase(
+            cfg.core.db_path,
+            schema_path=schema_file if schema_file.is_file() else None,
+        )
+        db.initialize()
+        audit = AuditLogger(log_path=cfg.core.audit_log_path, db=db)
+        stopper = KillSwitch(
+            stop_files=[cfg.core.stop_file, *cfg.core.extra_stop_files],
+            poll_interval_s=cfg.core.kill_poll_interval_s,
+        )
+        embedder = EmbeddingClient(
+            ollama_base=cfg.core.llm.ollama_base,
+            model=cfg.core.llm.embed_model,
+            timeout_s=min(0.5, cfg.core.llm.timeout_s),
+        )
+        memories = MemoryStore(db=db, embedder=embedder)
+        brief = BriefWriter(
+            db=db,
+            memory_store=memories,
+            second_brain=SecondBrainReader(cfg.core.second_brain_root),
+            brief_dir=cfg.core.brief_dir,
+            mirror_to_second_brain=cfg.core.mirror_brief_to_second_brain,
+            gmail_adapter=comps["gmail"] if cfg.gmail.enabled else None,  # type: ignore[arg-type]
+            outlook_adapter=comps["outlook"] if cfg.outlook.enabled else None,  # type: ignore[arg-type]
+        )
+        llm = LlmClient(config=cfg.core.llm, credential_store=store, audit_logger=audit)
+        tools = ToolRegistry(
+            approval_gate=gate,
+            audit_logger=audit,
+            kill_switch=stopper,
+            db=db,
+            memory_store=memories,
+            files_adapter=comps["files"] if cfg.files.enabled else None,  # type: ignore[arg-type]
+            gmail_adapter=comps["gmail"] if cfg.gmail.enabled else None,  # type: ignore[arg-type]
+            outlook_adapter=comps["outlook"] if cfg.outlook.enabled else None,  # type: ignore[arg-type]
+            whatsapp_adapter=comps["whatsapp"] if cfg.whatsapp.enabled else None,  # type: ignore[arg-type]
+            screen_adapter=comps["screen"] if cfg.screen.enabled else None,  # type: ignore[arg-type]
+        )
+        loop = AgentLoop(
+            db=db,
+            llm=llm,
+            tools=tools,
+            memories=memories,
+            audit=audit,
+            kill_switch=stopper,
+            config=cfg.core.loop,
+        )
+        suggestions = SuggestionEngine(
+            db=db,
+            llm=llm,
+            audit=audit,
+            config=cfg.core.suggestions,
+        )
+        core_ctx = CoreMcpContext(
+            db=db,
+            audit=audit,
+            kill_switch=stopper,
+            memories=memories,
+            brief_writer=brief,
+            goals=loop.goals,
+            tools=tools,
+            loop=loop,
+            suggestions=suggestions,
+            approval_gate=gate,
+        )
         mcp_server = create_mcp_server(
             health_monitor=monitor,
             gmail_adapter=comps["gmail"],  # type: ignore[arg-type]
@@ -216,6 +293,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             whatsapp_adapter=comps["whatsapp"] if cfg.whatsapp.enabled else None,  # type: ignore[arg-type]
             files_adapter=comps["files"] if cfg.files.enabled else None,  # type: ignore[arg-type]
             screen_adapter=comps["screen"] if cfg.screen.enabled else None,  # type: ignore[arg-type]
+            core_context=core_ctx,
         )
         mcp_server.run(transport="stdio")
         return 0

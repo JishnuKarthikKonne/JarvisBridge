@@ -27,6 +27,7 @@ from jarvis_bridge.core.embeddings import EmbeddingClient
 from jarvis_bridge.core.kill_switch import KillSwitch
 from jarvis_bridge.core.llm import LlmClient
 from jarvis_bridge.core.loop import AgentLoop
+from jarvis_bridge.core.mcp_tools import CoreMcpContext
 from jarvis_bridge.core.memory import MemoryKind, MemoryStore
 from jarvis_bridge.core.scheduler import CoreScheduler
 from jarvis_bridge.core.suggestions import SuggestionEngine
@@ -320,6 +321,18 @@ def create_app(
         gmail_adapter=gmail if cfg.gmail.enabled else None,
         enable_background_scheduler=enable_scheduler,
     )
+    core_mcp_ctx = CoreMcpContext(
+        db=db,
+        audit=audit,
+        kill_switch=stopper,
+        memories=memories,
+        brief_writer=brief,
+        goals=goal_mgr,
+        tools=tools,
+        loop=loop,
+        suggestions=suggestions,
+        approval_gate=gate,
+    )
 
     mcp_server = create_mcp_server(
         health_monitor=monitor,
@@ -330,6 +343,7 @@ def create_app(
         whatsapp_adapter=whatsapp if cfg.whatsapp.enabled else None,
         files_adapter=files if cfg.files.enabled else None,
         screen_adapter=screen if cfg.screen.enabled else None,
+        core_context=core_mcp_ctx,
     )
     mcp_http_app = mcp_server.streamable_http_app(
         streamable_http_path="/",

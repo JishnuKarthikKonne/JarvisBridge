@@ -5,7 +5,7 @@
 - [x] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
 - [x] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
 - [x] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
-- [ ] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
+- [x] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
 - [ ] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
 - [ ] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
 
@@ -33,3 +33,7 @@
 ## P3 (M3) Verification Log (2026-12-10)
 - `.\.venv\Scripts\pytest.exe -v tests\test_core_m3.py`: **3 passed in 3.84s** (5 APScheduler persistent jobs in `scheduler.db`, VIP email nudge + spoken `< 60s`, 20-min rate limit, dedupe, quiet hours, long-build suppression, VoiceEngine fallback without false `spoken=True`).
 - `.\.venv\Scripts\pytest.exe -q`: **66 passed** (63 prior + 3 P3 tests). `ruff check src tests`: **All checks passed!**
+
+## P4 (M4) Verification Log (2026-12-10)
+- `.\.venv\Scripts\pytest.exe -v tests\test_core_m4.py tests\test_mcp_stdio.py`: **3 passed in 6.25s** (all 12 `core.*` MCP tools + valid JSON schemas, `/mcp` HTTP JSON-RPC round-trip + `core.kill` block, `mcp-stdio` round-trip for `core.remember`/`core.recall`/`core.get_brief`/`core.set_goal`/`core.list_goals`/`core.status`, and `jarvisbridge` 37-tool `verify-stdio` handshake).
+- `.\.venv\Scripts\pytest.exe -q`: **68 passed** (66 prior + 2 P4 tests). `ruff check src tests`: **All checks passed!**

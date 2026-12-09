@@ -13,6 +13,7 @@ from jarvis_bridge.adapters.gmail import GmailAdapter
 from jarvis_bridge.adapters.outlook import OutlookAdapter
 from jarvis_bridge.adapters.screen import ScreenAdapter
 from jarvis_bridge.adapters.whatsapp import WhatsAppAdapter
+from jarvis_bridge.core.mcp_tools import CoreMcpContext, register_core_mcp_tools
 from jarvis_bridge.health import HealthMonitor
 from jarvis_bridge.logging import log_event
 from jarvis_bridge.resilience import BridgeError, BridgeErrorCode
@@ -54,6 +55,7 @@ def create_mcp_server(
     whatsapp_adapter: WhatsAppAdapter | None = None,
     files_adapter: FilesAdapter | None = None,
     screen_adapter: ScreenAdapter | None = None,
+    core_context: CoreMcpContext | None = None,
 ) -> MCPServer:
     """Create the JarvisBridge MCPServer with Phase 1+2 tools."""
     mcp = MCPServer(
@@ -326,5 +328,8 @@ def create_mcp_server(
                 "mcp_screen_capture",
                 lambda: screen_adapter.capture_screen(save_file=save_file),
             )
+
+    if core_context is not None:
+        register_core_mcp_tools(mcp, ctx=core_context, logger=logger)
 
     return mcp
