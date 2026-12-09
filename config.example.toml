@@ -67,8 +67,37 @@ user_approved_roots = []
 enabled = true
 db_path = "data/core.db"
 audit_log_path = "data/audit.jsonl"
+scheduler_db_path = "data/scheduler.db"
+brief_dir = "data/briefs"
+mirror_brief_to_second_brain = false
+auto_import_jarvis_memory = true
 stop_file = "STOP"
 extra_stop_files = ["C:/Users/jishn/JarvisCore/STOP"]
 kill_poll_interval_s = 0.1
 second_brain_root = "C:/Users/jishn/OneDrive/Documents/Pictures/Desktop/jishn OS"
 jarvis_data_dir = "C:/Users/jishn/Jarvis/Data"
+
+[core.llm]
+primary = "ollama"
+ollama_base = "http://127.0.0.1:11434/v1"
+ollama_model = "llama3.2:3b"
+embed_model = "nomic-embed-text"
+openrouter_model = "openrouter/free"
+gemini_model = "gemini-2.5-flash"
+timeout_s = 15.0
+max_retries = 3
+
+[core.loop]
+max_turns = 12
+max_tokens = 20000
+max_seconds = 120.0
+circuit_breaker_failures = 2
+
+[core.suggestions]
+threshold = 0.75
+min_gap_min = 20
+quiet_hours = "22:00-07:00"
+
+[core.voice]
+provider = "auto"
+enabled = true

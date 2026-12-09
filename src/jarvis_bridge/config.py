@@ -222,12 +222,66 @@ class ScreenConfig(BaseModel):
     allow_capture_file: bool = True
 
 
+class CoreLlmConfig(BaseModel):
+    """LLM routing configuration (Ollama primary -> OpenRouter -> Gemini)."""
+
+    primary: Literal["ollama", "openrouter", "gemini"] = "ollama"
+    ollama_base: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_OLLAMA_BASE", "http://127.0.0.1:11434/v1")
+    )
+    ollama_model: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_OLLAMA_MODEL", "llama3.2:3b")
+    )
+    embed_model: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_EMBED_MODEL", "nomic-embed-text")
+    )
+    openrouter_model: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_OPENROUTER_MODEL", "openrouter/free")
+    )
+    gemini_model: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_GEMINI_MODEL", "gemini-2.5-flash")
+    )
+    timeout_s: float = Field(default=15.0, ge=0.1, le=120.0)
+    max_retries: int = Field(default=3, ge=0, le=6)
+
+
+class CoreLoopConfig(BaseModel):
+    """Per-run execution budgets and circuit breaker settings."""
+
+    max_turns: int = Field(default=12, ge=1, le=50)
+    max_tokens: int = Field(default=20_000, ge=500, le=200_000)
+    max_seconds: float = Field(default=120.0, gt=1.0, le=1800.0)
+    circuit_breaker_failures: int = Field(default=2, ge=1, le=10)
+
+
+class CoreSuggestionsConfig(BaseModel):
+    """Proactive nudge scoring, rate limits, and quiet hours."""
+
+    threshold: float = Field(default=0.75, ge=0.0, le=1.0)
+    min_gap_min: int = Field(default=20, ge=0, le=240)
+    quiet_hours: str = Field(default="22:00-07:00")
+
+
+class CoreVoiceConfig(BaseModel):
+    """Local TTS voice output configuration."""
+
+    provider: Literal["auto", "omnivoice", "sapi", "log_only"] = "auto"
+    enabled: bool = True
+    omnivoice_url: str = Field(
+        default_factory=lambda: os.environ.get("JARVIS_CORE_OMNIVOICE_URL", "http://127.0.0.1:8780")
+    )
+
+
 class CoreConfig(BaseModel):
     """Jarvis Core autonomy layer configuration."""
 
     enabled: bool = True
     db_path: Path = Field(default=Path("data/core.db"))
     audit_log_path: Path = Field(default=Path("data/audit.jsonl"))
+    scheduler_db_path: Path = Field(default=Path("data/scheduler.db"))
+    brief_dir: Path = Field(default=Path("data/briefs"))
+    mirror_brief_to_second_brain: bool = False
+    auto_import_jarvis_memory: bool = True
     stop_file: Path = Field(default=Path("STOP"))
     extra_stop_files: list[Path] = Field(
         default_factory=lambda: [Path(r"C:\Users\jishn\JarvisCore\STOP")]
@@ -237,6 +291,10 @@ class CoreConfig(BaseModel):
         default=Path(r"C:\Users\jishn\OneDrive\Documents\Pictures\Desktop\jishn OS")
     )
     jarvis_data_dir: Path = Field(default=Path(r"C:\Users\jishn\Jarvis\Data"))
+    llm: CoreLlmConfig = Field(default_factory=CoreLlmConfig)
+    loop: CoreLoopConfig = Field(default_factory=CoreLoopConfig)
+    suggestions: CoreSuggestionsConfig = Field(default_factory=CoreSuggestionsConfig)
+    voice: CoreVoiceConfig = Field(default_factory=CoreVoiceConfig)
 
 
 class BridgeConfig(BaseModel):
@@ -314,6 +372,20 @@ class BridgeConfig(BaseModel):
             core_audit = root / core_audit
         self.core.audit_log_path = assert_path_allowed(
             core_audit, bridge_root=root, require_within_bridge=True
+        )
+
+        core_sched = self.core.scheduler_db_path
+        if not core_sched.is_absolute():
+            core_sched = root / core_sched
+        self.core.scheduler_db_path = assert_path_allowed(
+            core_sched, bridge_root=root, require_within_bridge=True
+        )
+
+        core_briefs = self.core.brief_dir
+        if not core_briefs.is_absolute():
+            core_briefs = root / core_briefs
+        self.core.brief_dir = assert_path_allowed(
+            core_briefs, bridge_root=root, require_within_bridge=True
         )
 
         core_stop = self.core.stop_file

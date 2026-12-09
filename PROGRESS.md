@@ -2,7 +2,7 @@
 
 ## Milestone Status
 - [x] **M0: Scaffold** — SQLite schema (`SCHEMA.sql`), `CoreConfig`, `CoreDatabase`, `AuditLogger`, `KillSwitch`, `/health`, `/status`, `/kill`, `/kill/reset`, `ARCHITECTURE.md`, `tests/test_core_m0.py`
-- [ ] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
+- [x] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
 - [ ] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
 - [ ] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
 - [ ] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
@@ -21,3 +21,7 @@
 - `.\.venv\Scripts\ruff.exe check src tests`: **All checks passed!**
 - `.\.venv\Scripts\python.exe -m jarvis_bridge.cli health`: Returned `status=ready` (`gmail`, `files`, `screen` ready; `outlook`, `whatsapp` unconfigured).
 - Live `uvicorn` loopback smoke test (`127.0.0.1:8766`): Verified `GET /health` (`200`), `GET /status`, `POST /kill`, and runtime creation of `data/core.db` + `data/audit.jsonl` (note: pre-existing PID `2736` on `127.0.0.1:8765` was left untouched).
+
+## P1 (M1) Verification Log (2026-12-10)
+- `.\.venv\Scripts\pytest.exe -v tests\test_core_m1.py`: **3 passed in 2.16s** (embedding fallback, memory round-trip + dedupe + read-only `memory.json` import, 5-bullet sourced `/brief` + `/core/memory` + `/core/remember` + `/core/recall`).
+- `.\.venv\Scripts\pytest.exe -q`: **58 passed** (55 prior + 3 P1 tests).

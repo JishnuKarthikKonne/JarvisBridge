@@ -7,7 +7,7 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 from jarvis_bridge import __version__
@@ -19,8 +19,11 @@ from jarvis_bridge.adapters.screen import ScreenAdapter
 from jarvis_bridge.adapters.whatsapp import WhatsAppAdapter, build_whatsapp_adapter
 from jarvis_bridge.config import BridgeConfig
 from jarvis_bridge.core.audit import AuditLogger
+from jarvis_bridge.core.brief import BriefWriter, SecondBrainReader
 from jarvis_bridge.core.db import CoreDatabase
+from jarvis_bridge.core.embeddings import EmbeddingClient
 from jarvis_bridge.core.kill_switch import KillSwitch
+from jarvis_bridge.core.memory import MemoryKind, MemoryStore
 from jarvis_bridge.credentials import CredentialStore, create_credential_store
 from jarvis_bridge.health import HealthMonitor
 from jarvis_bridge.logging import configure_logging, log_event
@@ -47,6 +50,23 @@ class KillRequest(BaseModel):
 
     reason: str = Field(default="POST /kill", max_length=256)
     actor: str = Field(default="user", min_length=1, max_length=64)
+
+
+class RememberRequest(BaseModel):
+    """Request to store a memory item."""
+
+    text: str = Field(min_length=1, max_length=4000)
+    kind: MemoryKind = "fact"
+    source: str = Field(default="core", min_length=1, max_length=128)
+    importance: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class RecallRequest(BaseModel):
+    """Request to retrieve ranked memories."""
+
+    query: str = Field(min_length=1, max_length=1000)
+    k: int = Field(default=5, ge=1, le=50)
+    kind: MemoryKind | None = None
 
 
 def build_runtime_components(
@@ -128,6 +148,9 @@ def create_app(
     core_db: CoreDatabase | None = None,
     audit_logger: AuditLogger | None = None,
     kill_switch: KillSwitch | None = None,
+    embedding_client: EmbeddingClient | None = None,
+    memory_store: MemoryStore | None = None,
+    brief_writer: BriefWriter | None = None,
 ) -> FastAPI:
     """Create the JarvisBridge local loopback HTTP + MCP service."""
     cfg = config or BridgeConfig()
@@ -180,6 +203,23 @@ def create_app(
         )
     )
 
+    embedder = embedding_client or EmbeddingClient(
+        ollama_base=cfg.core.llm.ollama_base,
+        model=cfg.core.llm.embed_model,
+        timeout_s=min(0.5, cfg.core.llm.timeout_s),
+    )
+    memories = memory_store or MemoryStore(db=db, embedder=embedder)
+    brain_reader = SecondBrainReader(cfg.core.second_brain_root)
+    brief = brief_writer or BriefWriter(
+        db=db,
+        memory_store=memories,
+        second_brain=brain_reader,
+        brief_dir=cfg.core.brief_dir,
+        mirror_to_second_brain=cfg.core.mirror_brief_to_second_brain,
+        gmail_adapter=gmail if cfg.gmail.enabled else None,
+        outlook_adapter=outlook if cfg.outlook.enabled else None,
+    )
+
     mcp_server = create_mcp_server(
         health_monitor=monitor,
         gmail_adapter=gmail,
@@ -200,6 +240,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         stopper.start_watching()
+        if cfg.core.auto_import_jarvis_memory:
+            imported = memories.import_jarvis_memory_json(cfg.core.jarvis_data_dir)
+            if imported["imported"] > 0:
+                audit.record(
+                    actor="core",
+                    action="jarvis_memory_imported",
+                    payload=imported,
+                    result="ok",
+                )
         audit.record(
             actor="core",
             action="service_started",
@@ -238,6 +287,10 @@ def create_app(
     app.state.core_db = db
     app.state.audit_logger = audit
     app.state.kill_switch = stopper
+    app.state.embedding_client = embedder
+    app.state.memory_store = memories
+    app.state.second_brain_reader = brain_reader
+    app.state.brief_writer = brief
 
     @app.get("/health")
     def core_health() -> dict[str, object]:
@@ -291,6 +344,45 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         audit.record(actor=actor, action="post_kill_reset", payload={}, result="active")
         return {"ok": True, **status_obj.to_dict()}
+
+    @app.get("/brief", response_model=None)
+    def get_brief(format: str = "json") -> dict[str, object] | PlainTextResponse:
+        result = brief.generate()
+        audit.record(
+            actor="core",
+            action="brief_generated",
+            payload={"date": result["date"], "path": result["path"]},
+            result="ok",
+        )
+        if format.strip().lower() in ("markdown", "md", "text"):
+            return PlainTextResponse(content=str(result["markdown"]), media_type="text/markdown")
+        return result
+
+    @app.get("/core/memory")
+    def list_memories(kind: MemoryKind | None = None, limit: int = 50) -> dict[str, object]:
+        items = [m.to_dict() for m in memories.list(kind=kind, limit=limit)]
+        return {"count": len(items), "memories": items}
+
+    @app.post("/core/remember")
+    def remember_item(body: RememberRequest) -> dict[str, object]:
+        rec = memories.add(
+            body.text,
+            kind=body.kind,
+            source=body.source,
+            importance=body.importance,
+        )
+        audit.record(
+            actor="user",
+            action="memory_remember",
+            payload={"id": rec.id, "kind": rec.kind, "deduped": rec.deduped},
+            result="ok",
+        )
+        return rec.to_dict()
+
+    @app.post("/core/recall")
+    def recall_items(body: RecallRequest) -> dict[str, object]:
+        matches = [m.to_dict() for m in memories.recall(body.query, k=body.k, kind=body.kind)]
+        return {"count": len(matches), "matches": matches}
 
     @app.get("/healthz")
     def healthz() -> dict[str, object]:
