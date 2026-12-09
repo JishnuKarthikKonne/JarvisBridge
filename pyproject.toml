@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-bridge"
+version = "0.1.0"
+description = "Separate local bridge service connecting Jarvis via supported MCP/public surfaces."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0,<1.0.0",
+    "httpx2>=0.18.0,<1.0.0",
+    "keyring>=25.0.0,<26.0.0",
+    "mcp>=2.3.0,<3.0.0",
+    "pydantic>=2.7.0,<3.0.0",
+    "uvicorn>=0.30.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0,<10.0.0",
+    "ruff>=0.6.0,<1.0.0",
+]
+
+[project.scripts]
+jarvis-bridge = "jarvis_bridge.cli:main"
+bridge-diag = "jarvis_bridge.cli:diag_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]

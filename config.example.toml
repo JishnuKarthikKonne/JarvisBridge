@@ -1,0 +1,74 @@
+# JarvisBridge local configuration example (Phase 2)
+
+[service]
+host = "127.0.0.1"
+port = 8765
+request_timeout_s = 15.0
+
+[logging]
+level = "INFO"
+log_file = "logs/bridge.jsonl"
+max_bytes = 5242880
+backup_count = 5
+
+[credentials]
+namespace = "JarvisBridge"
+mode = "windows_vault"
+
+[approval]
+ttl_seconds = 300
+max_pending = 100
+
+[resilience]
+max_attempts = 3
+base_delay_s = 0.2
+max_delay_s = 2.0
+failure_threshold = 3
+recovery_timeout_s = 30.0
+
+[gmail]
+enabled = true
+transport = "cli"
+account = "default"
+max_results_cap = 20
+cli_timeout_s = 15.0
+
+[outlook]
+enabled = true
+transport = "graph_rest"
+account = "default"
+max_results_cap = 20
+timeout_s = 15.0
+
+[whatsapp]
+enabled = true
+transport = "cloud_api"
+account = "default"
+phone_number_id = ""
+timeout_s = 15.0
+
+[files]
+enabled = true
+max_read_bytes = 262144
+max_search_results = 50
+
+[screen]
+enabled = true
+capture_dir = "workspace/captures"
+allow_capture_file = true
+
+[path_guard]
+# Bridge-owned workspace inside C:\Users\jishn\Projects\JarvisBridge
+allowed_roots = ["workspace"]
+# Optional explicit external folders approved by Jishn (never Jarvis or system dirs)
+user_approved_roots = []
+
+[core]
+enabled = true
+db_path = "data/core.db"
+audit_log_path = "data/audit.jsonl"
+stop_file = "STOP"
+extra_stop_files = ["C:/Users/jishn/JarvisCore/STOP"]
+kill_poll_interval_s = 0.1
+second_brain_root = "C:/Users/jishn/OneDrive/Documents/Pictures/Desktop/jishn OS"
+jarvis_data_dir = "C:/Users/jishn/Jarvis/Data"

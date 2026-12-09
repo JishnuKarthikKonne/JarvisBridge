@@ -1,0 +1,23 @@
+# Jarvis Core Progress
+
+## Milestone Status
+- [x] **M0: Scaffold** — SQLite schema (`SCHEMA.sql`), `CoreConfig`, `CoreDatabase`, `AuditLogger`, `KillSwitch`, `/health`, `/status`, `/kill`, `/kill/reset`, `ARCHITECTURE.md`, `tests/test_core_m0.py`
+- [ ] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
+- [ ] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
+- [ ] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
+- [ ] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
+- [ ] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
+- [ ] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
+
+## M0 Verification Log (2026-12-10)
+- `.\.venv\Scripts\pytest.exe -v tests\test_core_m0.py`: **6 passed in 2.06s**
+  - `test_schema_creates_all_eight_tables`: Verified all 8 SQLite tables (`goals`, `tasks`, `memories`, `events`, `nudges`, `runs`, `approvals`, `audit`).
+  - `test_health_and_status_return_200`: Verified `GET /health` (`200`, `status=ok`, `db_ok=true`, `halted=false`) and `GET /status` (`tables`, `table_counts`, `recent_audit`).
+  - `test_stop_file_halts_dummy_loop_under_2s`: Verified `STOP` file halts an active background loop in `< 2.0s`.
+  - `test_post_kill_halts_dummy_loop_under_2s_and_audits`: Verified `POST /kill` halts an active background loop in `< 2.0s` and `POST /kill/reset` respects `STOP` file presence (`409` while present).
+  - `test_audit_logger_redacts_secrets_and_writes_jsonl`: Verified secret redaction in `data/audit.jsonl` and SQLite `audit` table.
+  - `test_core_config_rejects_external_db_path`: Verified containment validation for `CoreConfig`.
+- `.\.venv\Scripts\pytest.exe -v`: **52 passed in 6.45s** (46 existing JarvisBridge tests + 6 new M0 tests).
+- `.\.venv\Scripts\ruff.exe check src tests`: **All checks passed!**
+- `.\.venv\Scripts\python.exe -m jarvis_bridge.cli health`: Returned `status=ready` (`gmail`, `files`, `screen` ready; `outlook`, `whatsapp` unconfigured).
+- Live `uvicorn` loopback smoke test (`127.0.0.1:8766`): Verified `GET /health` (`200`), `GET /status`, `POST /kill`, and runtime creation of `data/core.db` + `data/audit.jsonl` (note: pre-existing PID `2736` on `127.0.0.1:8765` was left untouched).

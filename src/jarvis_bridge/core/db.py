@@ -1,0 +1,172 @@
+"""SQLite storage layer and schema initialization for Jarvis Core."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+CORE_TABLES: tuple[str, ...] = (
+    "goals",
+    "tasks",
+    "memories",
+    "events",
+    "nudges",
+    "runs",
+    "approvals",
+    "audit",
+)
+
+EMBEDDED_SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS goals (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    priority INTEGER NOT NULL DEFAULT 3,
+    due TEXT,
+    created_at TEXT NOT NULL,
+    meta_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT,
+    title TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempt INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('fact', 'episodic', 'lesson', 'preference')),
+    text TEXT NOT NULL,
+    embedding BLOB,
+    source TEXT NOT NULL DEFAULT 'core',
+    importance REAL NOT NULL DEFAULT 0.5,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nudges (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    score REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'spoken', 'dismissed')),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    goal_id TEXT,
+    started TEXT NOT NULL,
+    ended TEXT,
+    turns INTEGER NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    outcome TEXT NOT NULL DEFAULT 'running',
+    log_path TEXT,
+    FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS approvals (
+    id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending',
+    decided_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    result TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_goal_id ON tasks(goal_id);
+CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
+CREATE INDEX IF NOT EXISTS idx_events_seen_at ON events(seen_at);
+CREATE INDEX IF NOT EXISTS idx_nudges_status ON nudges(status);
+CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
+""".strip()
+
+
+class CoreDatabase:
+    """Thread-safe SQLite wrapper using short-lived WAL connections."""
+
+    def __init__(self, db_path: Path, *, schema_path: Path | None = None) -> None:
+        self.db_path = Path(db_path)
+        self.schema_path = Path(schema_path) if schema_path is not None else None
+
+    def initialize(self) -> None:
+        """Create database directory, enable WAL, and apply SCHEMA.sql idempotently."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        sql = (
+            self.schema_path.read_text(encoding="utf-8")
+            if self.schema_path is not None and self.schema_path.is_file()
+            else EMBEDDED_SCHEMA_SQL
+        )
+        with self.connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.executescript(sql)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """Open a configured SQLite connection, commit on clean exit, and close."""
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=5.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def table_names(self) -> list[str]:
+        """Return user table names present in the database."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+                "ORDER BY name"
+            ).fetchall()
+        return [str(row["name"]) for row in rows]
+
+    def table_counts(self) -> dict[str, int]:
+        """Return row counts for every known core table."""
+        counts: dict[str, int] = {}
+        existing = set(self.table_names())
+        with self.connect() as conn:
+            for table in CORE_TABLES:
+                if table in existing:
+                    row = conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()
+                    counts[table] = int(row["c"]) if row is not None else 0
+        return counts
+
+    def ping(self) -> bool:
+        """Return True if the SQLite database responds to a trivial query."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT 1 AS ok").fetchone()
+        return row is not None and int(row["ok"]) == 1

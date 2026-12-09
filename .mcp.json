@@ -1,0 +1,10 @@
+﻿{
+    "mcpServers":  {
+                       "jarvisbridge":  {
+                                            "command":  "C:\\Users\\jishn\\Projects\\JarvisBridge\\.venv\\Scripts\\jarvis-bridge.exe",
+                                            "args":  [
+                                                         "mcp-stdio"
+                                                     ]
+                                        }
+                   }
+}

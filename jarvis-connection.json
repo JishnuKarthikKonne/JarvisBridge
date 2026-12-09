@@ -1,0 +1,11 @@
+﻿{
+    "name":  "jarvisbridge",
+    "display_name":  "JarvisBridge",
+    "transport":  "stdio",
+    "command":  "C:\\Users\\jishn\\Projects\\JarvisBridge\\.venv\\Scripts\\jarvis-bridge.exe",
+    "args":  [
+                 "mcp-stdio"
+             ],
+    "single_line_command":  "C:\\Users\\jishn\\Projects\\JarvisBridge\\.venv\\Scripts\\jarvis-bridge.exe mcp-stdio",
+    "http_fallback":  "http://127.0.0.1:8765/mcp"
+}

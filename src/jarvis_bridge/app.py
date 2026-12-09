@@ -1,0 +1,359 @@
+"""FastAPI loopback application exposing /healthz, /readyz, /approvals, and /mcp."""
+
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+from jarvis_bridge import __version__
+from jarvis_bridge.adapters.base import BridgeAdapter
+from jarvis_bridge.adapters.files import FilesAdapter
+from jarvis_bridge.adapters.gmail import GmailAdapter, build_gmail_adapter
+from jarvis_bridge.adapters.outlook import OutlookAdapter, build_outlook_adapter
+from jarvis_bridge.adapters.screen import ScreenAdapter
+from jarvis_bridge.adapters.whatsapp import WhatsAppAdapter, build_whatsapp_adapter
+from jarvis_bridge.config import BridgeConfig
+from jarvis_bridge.core.audit import AuditLogger
+from jarvis_bridge.core.db import CoreDatabase
+from jarvis_bridge.core.kill_switch import KillSwitch
+from jarvis_bridge.credentials import CredentialStore, create_credential_store
+from jarvis_bridge.health import HealthMonitor
+from jarvis_bridge.logging import configure_logging, log_event
+from jarvis_bridge.mcp_server import create_mcp_server
+from jarvis_bridge.security.approval import ApprovalGate, ApprovalRequiredError, ApprovalStatus
+
+
+class ApproveActionRequest(BaseModel):
+    """Explicit approval payload bound to a ticket's SHA-256 payload hash."""
+
+    expected_hash: str = Field(min_length=64, max_length=64)
+    approver: str = Field(default="jishn", min_length=1, max_length=64)
+
+
+class RejectActionRequest(BaseModel):
+    """Explicit rejection payload."""
+
+    reason: str = Field(default="Rejected by user", max_length=256)
+    actor: str = Field(default="jishn", min_length=1, max_length=64)
+
+
+class KillRequest(BaseModel):
+    """Global kill switch trigger payload."""
+
+    reason: str = Field(default="POST /kill", max_length=256)
+    actor: str = Field(default="user", min_length=1, max_length=64)
+
+
+def build_runtime_components(
+    cfg: BridgeConfig,
+    *,
+    credential_store: CredentialStore | None = None,
+    approval_gate: ApprovalGate | None = None,
+    gmail_adapter: GmailAdapter | None = None,
+    outlook_adapter: OutlookAdapter | None = None,
+    whatsapp_adapter: WhatsAppAdapter | None = None,
+    files_adapter: FilesAdapter | None = None,
+    screen_adapter: ScreenAdapter | None = None,
+) -> dict[str, object]:
+    """Assemble credential store, approval gate, and all configured adapters."""
+    store = credential_store or create_credential_store(cfg.credentials)
+    gate = approval_gate or ApprovalGate(
+        ttl_seconds=cfg.approval.ttl_seconds,
+        max_pending=cfg.approval.max_pending,
+    )
+    gmail = gmail_adapter or build_gmail_adapter(
+        config=cfg.gmail,
+        credential_store=store,
+        approval_gate=gate,
+        namespace=cfg.credentials.namespace,
+        resilience_config=cfg.resilience,
+    )
+    outlook = outlook_adapter or build_outlook_adapter(
+        config=cfg.outlook,
+        credential_store=store,
+        approval_gate=gate,
+        namespace=cfg.credentials.namespace,
+        resilience_config=cfg.resilience,
+    )
+    whatsapp = whatsapp_adapter or build_whatsapp_adapter(
+        config=cfg.whatsapp,
+        credential_store=store,
+        approval_gate=gate,
+        namespace=cfg.credentials.namespace,
+        resilience_config=cfg.resilience,
+    )
+    files = files_adapter or FilesAdapter(config=cfg, approval_gate=gate)
+    screen = screen_adapter or ScreenAdapter(config=cfg, approval_gate=gate)
+
+    adapters: list[BridgeAdapter] = []
+    if cfg.gmail.enabled:
+        adapters.append(gmail)
+    if cfg.outlook.enabled:
+        adapters.append(outlook)
+    if cfg.whatsapp.enabled:
+        adapters.append(whatsapp)
+    if cfg.files.enabled:
+        adapters.append(files)
+    if cfg.screen.enabled:
+        adapters.append(screen)
+
+    return {
+        "store": store,
+        "gate": gate,
+        "gmail": gmail,
+        "outlook": outlook,
+        "whatsapp": whatsapp,
+        "files": files,
+        "screen": screen,
+        "adapters": adapters,
+    }
+
+
+def create_app(
+    config: BridgeConfig | None = None,
+    *,
+    credential_store: CredentialStore | None = None,
+    health_monitor: HealthMonitor | None = None,
+    approval_gate: ApprovalGate | None = None,
+    gmail_adapter: GmailAdapter | None = None,
+    outlook_adapter: OutlookAdapter | None = None,
+    whatsapp_adapter: WhatsAppAdapter | None = None,
+    files_adapter: FilesAdapter | None = None,
+    screen_adapter: ScreenAdapter | None = None,
+    core_db: CoreDatabase | None = None,
+    audit_logger: AuditLogger | None = None,
+    kill_switch: KillSwitch | None = None,
+) -> FastAPI:
+    """Create the JarvisBridge local loopback HTTP + MCP service."""
+    cfg = config or BridgeConfig()
+    comps = build_runtime_components(
+        cfg,
+        credential_store=credential_store,
+        approval_gate=approval_gate,
+        gmail_adapter=gmail_adapter,
+        outlook_adapter=outlook_adapter,
+        whatsapp_adapter=whatsapp_adapter,
+        files_adapter=files_adapter,
+        screen_adapter=screen_adapter,
+    )
+    store: CredentialStore = comps["store"]  # type: ignore[assignment]
+    gate: ApprovalGate = comps["gate"]  # type: ignore[assignment]
+    gmail: GmailAdapter = comps["gmail"]  # type: ignore[assignment]
+    outlook: OutlookAdapter = comps["outlook"]  # type: ignore[assignment]
+    whatsapp: WhatsAppAdapter = comps["whatsapp"]  # type: ignore[assignment]
+    files: FilesAdapter = comps["files"]  # type: ignore[assignment]
+    screen: ScreenAdapter = comps["screen"]  # type: ignore[assignment]
+    adapters: list[BridgeAdapter] = comps["adapters"]  # type: ignore[assignment]
+
+    monitor = health_monitor or HealthMonitor(
+        config=cfg,
+        credential_store=store,
+        adapters=adapters,
+    )
+    logger = configure_logging(cfg.logging, bridge_root=cfg.bridge_root)
+    started_monotonic = time.monotonic()
+
+    schema_file = cfg.bridge_root / "SCHEMA.sql"
+    db = core_db or CoreDatabase(
+        cfg.core.db_path,
+        schema_path=schema_file if schema_file.is_file() else None,
+    )
+    db.initialize()
+
+    audit = audit_logger or AuditLogger(log_path=cfg.core.audit_log_path, db=db)
+    stop_paths = [cfg.core.stop_file, *cfg.core.extra_stop_files]
+    stopper = kill_switch or KillSwitch(
+        stop_files=stop_paths,
+        poll_interval_s=cfg.core.kill_poll_interval_s,
+    )
+    stopper.register_callback(
+        lambda: audit.record(
+            actor="kill_switch",
+            action="kill_switch_tripped",
+            payload={"stop_files": [str(p) for p in stop_paths]},
+            result="halted",
+        )
+    )
+
+    mcp_server = create_mcp_server(
+        health_monitor=monitor,
+        gmail_adapter=gmail,
+        approval_gate=gate,
+        logger=logger,
+        outlook_adapter=outlook if cfg.outlook.enabled else None,
+        whatsapp_adapter=whatsapp if cfg.whatsapp.enabled else None,
+        files_adapter=files if cfg.files.enabled else None,
+        screen_adapter=screen if cfg.screen.enabled else None,
+    )
+    mcp_http_app = mcp_server.streamable_http_app(
+        streamable_http_path="/",
+        json_response=True,
+        stateless_http=True,
+        host=cfg.service.host,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stopper.start_watching()
+        audit.record(
+            actor="core",
+            action="service_started",
+            payload={"host": cfg.service.host, "port": cfg.service.port},
+            result="ok",
+        )
+        try:
+            async with mcp_server.session_manager.run():
+                yield
+        finally:
+            stopper.stop_watching()
+            audit.record(
+                actor="core",
+                action="service_stopped",
+                payload={"halted": stopper.is_halted()},
+                result="ok",
+            )
+
+    app = FastAPI(
+        title="JarvisBridge",
+        version=__version__,
+        description="Local loopback bridge service with MCP gateway, approval gate, and Jarvis Core.",
+        lifespan=lifespan,
+    )
+    app.state.config = cfg
+    app.state.credential_store = store
+    app.state.approval_gate = gate
+    app.state.gmail_adapter = gmail
+    app.state.outlook_adapter = outlook
+    app.state.whatsapp_adapter = whatsapp
+    app.state.files_adapter = files
+    app.state.screen_adapter = screen
+    app.state.health_monitor = monitor
+    app.state.logger = logger
+    app.state.mcp_server = mcp_server
+    app.state.core_db = db
+    app.state.audit_logger = audit
+    app.state.kill_switch = stopper
+
+    @app.get("/health")
+    def core_health() -> dict[str, object]:
+        db_ok = db.ping()
+        return {
+            "status": "ok" if db_ok else "degraded",
+            "service": "jarvis-core",
+            "version": __version__,
+            "host": cfg.service.host,
+            "port": cfg.service.port,
+            "db_ok": db_ok,
+            "halted": stopper.is_halted(),
+        }
+
+    @app.get("/status")
+    def core_status() -> dict[str, object]:
+        kill_state = stopper.status().to_dict()
+        return {
+            "service": "jarvis-core",
+            "version": __version__,
+            "uptime_s": round(time.monotonic() - started_monotonic, 3),
+            "host": cfg.service.host,
+            "port": cfg.service.port,
+            "halted": kill_state["halted"],
+            "kill_switch": kill_state,
+            "db_path": str(cfg.core.db_path),
+            "tables": db.table_names(),
+            "table_counts": db.table_counts(),
+            "pending_approvals": gate.pending_count(),
+            "recent_audit": audit.recent(limit=10),
+        }
+
+    @app.post("/kill")
+    def core_kill(body: KillRequest | None = None) -> dict[str, object]:
+        req = body or KillRequest()
+        status_obj = stopper.trigger(reason=req.reason, actor=req.actor)
+        audit.record(
+            actor=req.actor,
+            action="post_kill",
+            payload={"reason": req.reason},
+            result="halted",
+        )
+        log_event(logger, logging.WARNING, "core_kill_triggered", actor=req.actor, reason=req.reason)
+        return {"ok": True, **status_obj.to_dict()}
+
+    @app.post("/kill/reset")
+    def core_kill_reset(actor: str = "user") -> dict[str, object]:
+        try:
+            status_obj = stopper.reset(actor=actor)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        audit.record(actor=actor, action="post_kill_reset", payload={}, result="active")
+        return {"ok": True, **status_obj.to_dict()}
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, object]:
+        payload = monitor.liveness()
+        log_event(logger, logging.DEBUG, "healthz_checked", status=payload["status"])
+        return payload
+
+    @app.get("/readyz")
+    def readyz() -> JSONResponse:
+        is_ready, payload = monitor.readiness()
+        status_code = 200 if is_ready else 503
+        log_event(
+            logger,
+            logging.INFO if is_ready else logging.WARNING,
+            "readyz_checked",
+            ready=is_ready,
+        )
+        return JSONResponse(content=payload, status_code=status_code)
+
+    @app.get("/approvals")
+    def list_approvals(status: ApprovalStatus | None = None) -> dict[str, object]:
+        tickets = [t.to_public_dict() for t in gate.list_tickets(status=status)]
+        return {"count": len(tickets), "approvals": tickets}
+
+    @app.post("/approvals/{approval_id}/approve")
+    def approve_action(approval_id: str, body: ApproveActionRequest) -> dict[str, object]:
+        try:
+            ticket = gate.approve(
+                approval_id,
+                expected_hash=body.expected_hash,
+                approver=body.approver,
+            )
+            log_event(
+                logger,
+                logging.INFO,
+                "approval_granted",
+                approval_id=approval_id,
+                adapter=ticket.adapter,
+                action=ticket.action,
+            )
+            return ticket.to_public_dict()
+        except ApprovalRequiredError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/approvals/{approval_id}/reject")
+    def reject_action(approval_id: str, body: RejectActionRequest) -> dict[str, object]:
+        try:
+            ticket = gate.reject(
+                approval_id,
+                reason=body.reason,
+                actor=body.actor,
+            )
+            log_event(
+                logger,
+                logging.INFO,
+                "approval_rejected",
+                approval_id=approval_id,
+                adapter=ticket.adapter,
+                action=ticket.action,
+            )
+            return ticket.to_public_dict()
+        except ApprovalRequiredError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    app.mount("/mcp", mcp_http_app)
+    return app
