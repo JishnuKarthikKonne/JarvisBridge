@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS goals (
     priority INTEGER NOT NULL DEFAULT 3,
     due TEXT,
     created_at TEXT NOT NULL,
+    updated_at TEXT,
     meta_json TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('fact', 'episodic', 'lesson', 'preference')),
     text TEXT NOT NULL,
+    text_hash TEXT,
     embedding BLOB,
     source TEXT NOT NULL DEFAULT 'core',
     importance REAL NOT NULL DEFAULT 0.5,
@@ -48,6 +50,7 @@ CREATE TABLE IF NOT EXISTS nudges (
     text TEXT NOT NULL,
     score REAL NOT NULL DEFAULT 0.0,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'spoken', 'dismissed')),
+    dedupe_hash TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -83,6 +86,8 @@ CREATE TABLE IF NOT EXISTS audit (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_goal_id ON tasks(goal_id);
 CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
+CREATE INDEX IF NOT EXISTS idx_memories_text_hash ON memories(text_hash);
 CREATE INDEX IF NOT EXISTS idx_events_seen_at ON events(seen_at);
 CREATE INDEX IF NOT EXISTS idx_nudges_status ON nudges(status);
+CREATE INDEX IF NOT EXISTS idx_nudges_dedupe_hash ON nudges(dedupe_hash);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);

@@ -81,12 +81,25 @@ def assert_path_allowed(
                 f"Path '{norm}' is inside protected directory '{forbidden}'."
             )
 
-    # Extra defense-in-depth: reject any AppData segment referencing Jarvis.
+    # Extra defense-in-depth: check real AppData\...\Jarvis directories (not Temp files).
     parts_lower = [part.lower() for part in norm.parts]
-    if "appdata" in parts_lower and any("jarvis" in part for part in parts_lower):
-        raise PathBoundaryError(
-            f"Path '{norm}' references an AppData Jarvis directory, which is forbidden."
-        )
+    for idx, part in enumerate(parts_lower):
+        if part == "appdata" and idx + 2 < len(parts_lower):
+            scope = parts_lower[idx + 1]
+            app_dir = parts_lower[idx + 2]
+            if scope in ("local", "roaming", "locallow") and app_dir == "jarvis":
+                raise PathBoundaryError(
+                    f"Path '{norm}' references an AppData Jarvis directory, which is forbidden."
+                )
+            if (
+                scope == "local"
+                and app_dir == "programs"
+                and idx + 3 < len(parts_lower)
+                and parts_lower[idx + 3] == "jarvis"
+            ):
+                raise PathBoundaryError(
+                    f"Path '{norm}' references an AppData Jarvis directory, which is forbidden."
+                )
 
     if require_within_bridge and not _is_within(norm, root):
         raise PathBoundaryError(

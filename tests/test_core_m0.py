@@ -22,7 +22,7 @@ from jarvis_bridge.config import (
     WhatsAppConfig,
 )
 from jarvis_bridge.core.audit import AuditLogger
-from jarvis_bridge.core.db import CORE_TABLES, CoreDatabase
+from jarvis_bridge.core.db import CORE_TABLES, EMBEDDED_SCHEMA_SQL, SCHEMA_VERSION, CoreDatabase
 from jarvis_bridge.core.kill_switch import KillSwitch
 from jarvis_bridge.credentials import InMemoryCredentialStore
 
@@ -196,3 +196,75 @@ def test_core_config_rejects_external_db_path(tmp_path: Path) -> None:
             bridge_root=tmp_path,
             core=CoreConfig(db_path=Path("C:/Windows/Temp/outside.db")),
         )
+
+
+def test_schema_sql_matches_embedded_schema() -> None:
+    schema_file = Path(__file__).resolve().parents[1] / "SCHEMA.sql"
+    assert schema_file.read_text(encoding="utf-8").strip() == EMBEDDED_SCHEMA_SQL.strip()
+
+
+def test_idempotent_schema_migration_from_v1(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "data" / "migrate.db"
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    # Create a legacy v1 database without text_hash / dedupe_hash / updated_at.
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE goals (id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,
+            priority INTEGER NOT NULL, due TEXT, created_at TEXT NOT NULL, meta_json TEXT NOT NULL);
+        CREATE TABLE tasks (id TEXT PRIMARY KEY, goal_id TEXT, title TEXT NOT NULL, status TEXT NOT NULL,
+            attempt INTEGER NOT NULL, last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE memories (id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL,
+            embedding BLOB, source TEXT NOT NULL, importance REAL NOT NULL,
+            created_at TEXT NOT NULL, last_used_at TEXT NOT NULL);
+        CREATE TABLE events (id TEXT PRIMARY KEY, source TEXT NOT NULL, type TEXT NOT NULL,
+            payload_json TEXT NOT NULL, seen_at TEXT NOT NULL);
+        CREATE TABLE nudges (id TEXT PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL,
+            score REAL NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE runs (id TEXT PRIMARY KEY, goal_id TEXT, started TEXT NOT NULL, ended TEXT,
+            turns INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL,
+            outcome TEXT NOT NULL, log_path TEXT);
+        CREATE TABLE approvals (id TEXT PRIMARY KEY, action TEXT NOT NULL, payload_json TEXT NOT NULL,
+            status TEXT NOT NULL, decided_at TEXT);
+        CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL,
+            action TEXT NOT NULL, payload_json TEXT NOT NULL, result TEXT NOT NULL);
+        PRAGMA user_version = 1;
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    db = CoreDatabase(db_path)
+    db.initialize()
+    assert db.user_version() == SCHEMA_VERSION
+    # Re-running initialize is completely idempotent.
+    db.initialize()
+    assert db.user_version() == SCHEMA_VERSION
+    with db.connect() as verify_conn:
+        mem_cols = {r["name"] for r in verify_conn.execute("PRAGMA table_info(memories)").fetchall()}
+        goal_cols = {r["name"] for r in verify_conn.execute("PRAGMA table_info(goals)").fetchall()}
+        nudge_cols = {r["name"] for r in verify_conn.execute("PRAGMA table_info(nudges)").fetchall()}
+    assert "text_hash" in mem_cols
+    assert "updated_at" in goal_cols
+    assert "dedupe_hash" in nudge_cols
+
+
+def test_appdata_temp_with_jarvis_filename_is_allowed_while_appdata_jarvis_blocked(
+    tmp_path: Path,
+) -> None:
+    from jarvis_bridge.config import PathBoundaryError, assert_path_allowed
+
+    # tmp_path is under AppData\Local\Temp; a file named jarvis_test.db inside it must be allowed.
+    allowed_tmp = tmp_path / "jarvis_test.db"
+    assert assert_path_allowed(allowed_tmp, bridge_root=tmp_path, require_within_bridge=True)
+
+    # Real AppData\Local\Jarvis and AppData\Roaming\Jarvis remain blocked.
+    for forbidden in (
+        r"C:\Users\jishn\AppData\Local\Jarvis\data.db",
+        r"C:\Users\jishn\AppData\Roaming\Jarvis\cache.json",
+        r"C:\Users\jishn\AppData\Local\Programs\Jarvis\app.exe",
+    ):
+        with pytest.raises(PathBoundaryError):
+            assert_path_allowed(forbidden, bridge_root=tmp_path, require_within_bridge=False)

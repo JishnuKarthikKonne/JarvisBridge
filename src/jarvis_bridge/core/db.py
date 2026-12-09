@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+SCHEMA_VERSION = 2
 
 CORE_TABLES: tuple[str, ...] = (
     "goals",
@@ -19,6 +21,7 @@ CORE_TABLES: tuple[str, ...] = (
 )
 
 EMBEDDED_SCHEMA_SQL = """
+-- Jarvis Core SQLite Schema (WAL mode recommended)
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -28,6 +31,7 @@ CREATE TABLE IF NOT EXISTS goals (
     priority INTEGER NOT NULL DEFAULT 3,
     due TEXT,
     created_at TEXT NOT NULL,
+    updated_at TEXT,
     meta_json TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -47,6 +51,7 @@ CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('fact', 'episodic', 'lesson', 'preference')),
     text TEXT NOT NULL,
+    text_hash TEXT,
     embedding BLOB,
     source TEXT NOT NULL DEFAULT 'core',
     importance REAL NOT NULL DEFAULT 0.5,
@@ -68,6 +73,7 @@ CREATE TABLE IF NOT EXISTS nudges (
     text TEXT NOT NULL,
     score REAL NOT NULL DEFAULT 0.0,
     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'spoken', 'dismissed')),
+    dedupe_hash TEXT,
     created_at TEXT NOT NULL
 );
 
@@ -103,10 +109,41 @@ CREATE TABLE IF NOT EXISTS audit (
 
 CREATE INDEX IF NOT EXISTS idx_tasks_goal_id ON tasks(goal_id);
 CREATE INDEX IF NOT EXISTS idx_memories_kind ON memories(kind);
+CREATE INDEX IF NOT EXISTS idx_memories_text_hash ON memories(text_hash);
 CREATE INDEX IF NOT EXISTS idx_events_seen_at ON events(seen_at);
 CREATE INDEX IF NOT EXISTS idx_nudges_status ON nudges(status);
+CREATE INDEX IF NOT EXISTS idx_nudges_dedupe_hash ON nudges(dedupe_hash);
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit(ts);
 """.strip()
+
+
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(str(row["name"]) == column for row in rows)
+
+
+def _add_column_if_missing(
+    conn: sqlite3.Connection,
+    table: str,
+    column: str,
+    column_def: str,
+) -> None:
+    if not _column_exists(conn, table, column):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {column_def}")
+
+
+def _migrate_to_v2(conn: sqlite3.Connection) -> None:
+    """Idempotently add dedupe hashes and goal updated_at columns to v1 databases."""
+    _add_column_if_missing(conn, "goals", "updated_at", "TEXT")
+    _add_column_if_missing(conn, "memories", "text_hash", "TEXT")
+    _add_column_if_missing(conn, "nudges", "dedupe_hash", "TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_memories_text_hash ON memories(text_hash)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_nudges_dedupe_hash ON nudges(dedupe_hash)")
+
+
+MIGRATIONS: tuple[tuple[int, Callable[[sqlite3.Connection], None]], ...] = (
+    (2, _migrate_to_v2),
+)
 
 
 class CoreDatabase:
@@ -117,7 +154,7 @@ class CoreDatabase:
         self.schema_path = Path(schema_path) if schema_path is not None else None
 
     def initialize(self) -> None:
-        """Create database directory, enable WAL, and apply SCHEMA.sql idempotently."""
+        """Create database directory, enable WAL, apply schema, and run migrations."""
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         sql = (
             self.schema_path.read_text(encoding="utf-8")
@@ -126,7 +163,22 @@ class CoreDatabase:
         )
         with self.connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL;")
-            conn.executescript(sql)
+            current_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            if current_version == 0:
+                conn.executescript(sql)
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            else:
+                for target_version, fn in MIGRATIONS:
+                    if current_version < target_version:
+                        fn(conn)
+                        conn.execute(f"PRAGMA user_version = {target_version}")
+                        current_version = target_version
+
+    def user_version(self) -> int:
+        """Return the current SQLite PRAGMA user_version."""
+        with self.connect() as conn:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            return int(row[0]) if row is not None else 0
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
