@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -23,7 +25,10 @@ from jarvis_bridge.core.brief import BriefWriter, SecondBrainReader
 from jarvis_bridge.core.db import CoreDatabase
 from jarvis_bridge.core.embeddings import EmbeddingClient
 from jarvis_bridge.core.kill_switch import KillSwitch
+from jarvis_bridge.core.llm import LlmClient
+from jarvis_bridge.core.loop import AgentLoop
 from jarvis_bridge.core.memory import MemoryKind, MemoryStore
+from jarvis_bridge.core.tools import ToolRegistry
 from jarvis_bridge.credentials import CredentialStore, create_credential_store
 from jarvis_bridge.health import HealthMonitor
 from jarvis_bridge.logging import configure_logging, log_event
@@ -67,6 +72,35 @@ class RecallRequest(BaseModel):
     query: str = Field(min_length=1, max_length=1000)
     k: int = Field(default=5, ge=1, le=50)
     kind: MemoryKind | None = None
+
+
+class CreateGoalRequest(BaseModel):
+    """Request to create a tracked goal."""
+
+    title: str = Field(min_length=1, max_length=500)
+    priority: int = Field(default=3, ge=1, le=5)
+    due: str | None = None
+    meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunLoopRequest(BaseModel):
+    """Request to execute the autonomous agent loop."""
+
+    goal: str = Field(min_length=1, max_length=1000)
+    goal_id: str | None = None
+    approval_ids: dict[int, str] = Field(default_factory=dict)
+    dry_run: bool = False
+    max_turns: int | None = Field(default=None, ge=1, le=50)
+    max_tokens: int | None = Field(default=None, ge=100, le=200_000)
+    max_seconds: float | None = Field(default=None, gt=0.1, le=1800.0)
+
+
+class CoreApproveRequest(BaseModel):
+    """Approval request bound to ticket approval_id and SHA-256 payload_hash."""
+
+    approval_id: str = Field(min_length=1, max_length=128)
+    expected_hash: str = Field(min_length=64, max_length=64)
+    approver: str = Field(default="jishn", min_length=1, max_length=64)
 
 
 def build_runtime_components(
@@ -151,6 +185,7 @@ def create_app(
     embedding_client: EmbeddingClient | None = None,
     memory_store: MemoryStore | None = None,
     brief_writer: BriefWriter | None = None,
+    llm_client: LlmClient | None = None,
 ) -> FastAPI:
     """Create the JarvisBridge local loopback HTTP + MCP service."""
     cfg = config or BridgeConfig()
@@ -219,6 +254,33 @@ def create_app(
         gmail_adapter=gmail if cfg.gmail.enabled else None,
         outlook_adapter=outlook if cfg.outlook.enabled else None,
     )
+    llm = llm_client or LlmClient(
+        config=cfg.core.llm,
+        credential_store=store,
+        audit_logger=audit,
+    )
+    tools = ToolRegistry(
+        approval_gate=gate,
+        audit_logger=audit,
+        kill_switch=stopper,
+        db=db,
+        memory_store=memories,
+        files_adapter=files if cfg.files.enabled else None,
+        gmail_adapter=gmail if cfg.gmail.enabled else None,
+        outlook_adapter=outlook if cfg.outlook.enabled else None,
+        whatsapp_adapter=whatsapp if cfg.whatsapp.enabled else None,
+        screen_adapter=screen if cfg.screen.enabled else None,
+    )
+    loop = AgentLoop(
+        db=db,
+        llm=llm,
+        tools=tools,
+        memories=memories,
+        audit=audit,
+        kill_switch=stopper,
+        config=cfg.core.loop,
+    )
+    goal_mgr = loop.goals
 
     mcp_server = create_mcp_server(
         health_monitor=monitor,
@@ -291,6 +353,10 @@ def create_app(
     app.state.memory_store = memories
     app.state.second_brain_reader = brain_reader
     app.state.brief_writer = brief
+    app.state.llm_client = llm
+    app.state.tool_registry = tools
+    app.state.agent_loop = loop
+    app.state.goal_manager = goal_mgr
 
     @app.get("/health")
     def core_health() -> dict[str, object]:
@@ -383,6 +449,82 @@ def create_app(
     def recall_items(body: RecallRequest) -> dict[str, object]:
         matches = [m.to_dict() for m in memories.recall(body.query, k=body.k, kind=body.kind)]
         return {"count": len(matches), "matches": matches}
+
+    @app.post("/core/goal")
+    def create_goal(body: CreateGoalRequest) -> dict[str, object]:
+        rec = goal_mgr.create_goal(
+            body.title,
+            priority=body.priority,
+            due=body.due,
+            meta=body.meta,
+        )
+        audit.record(
+            actor="user",
+            action="goal_created",
+            payload=rec.to_dict(),
+            result="ok",
+        )
+        return rec.to_dict()
+
+    @app.get("/core/goals")
+    def list_goals(status: str | None = None, limit: int = 50) -> dict[str, object]:
+        items = [g.to_dict() for g in goal_mgr.list_goals(status=status, limit=limit)]
+        return {"count": len(items), "goals": items}
+
+    @app.post("/core/run")
+    def run_loop(body: RunLoopRequest) -> dict[str, object]:
+        return loop.run(
+            body.goal,
+            goal_id=body.goal_id,
+            approval_ids=body.approval_ids,
+            dry_run=body.dry_run,
+            max_turns=body.max_turns,
+            max_tokens=body.max_tokens,
+            max_seconds=body.max_seconds,
+        )
+
+    @app.get("/core/runs/{run_id}")
+    def get_run(run_id: str) -> dict[str, object]:
+        rec = loop.get_run(run_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+        return rec
+
+    @app.post("/core/approve")
+    def core_approve(body: CoreApproveRequest) -> dict[str, object]:
+        try:
+            ticket = gate.approve(
+                body.approval_id,
+                expected_hash=body.expected_hash,
+                approver=body.approver,
+            )
+        except ApprovalRequiredError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        pub = ticket.to_public_dict()
+        with db.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO approvals (id, action, payload_json, status, decided_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    ticket.approval_id,
+                    f"{ticket.adapter}.{ticket.action}",
+                    json.dumps(pub, ensure_ascii=False, default=str),
+                    ticket.status.value,
+                    pub.get("decided_at"),
+                ),
+            )
+        audit.record(
+            actor=body.approver,
+            action="core_approve",
+            payload={"approval_id": ticket.approval_id, "tool_action": ticket.action},
+            result="approved",
+        )
+        return pub
+
+    @app.get("/core/approvals")
+    def core_list_approvals(status: ApprovalStatus | None = None) -> dict[str, object]:
+        tickets = [t.to_public_dict() for t in gate.list_tickets(status=status)]
+        return {"count": len(tickets), "approvals": tickets}
 
     @app.get("/healthz")
     def healthz() -> dict[str, object]:

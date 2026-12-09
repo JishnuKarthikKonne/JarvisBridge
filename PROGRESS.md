@@ -3,7 +3,7 @@
 ## Milestone Status
 - [x] **M0: Scaffold** — SQLite schema (`SCHEMA.sql`), `CoreConfig`, `CoreDatabase`, `AuditLogger`, `KillSwitch`, `/health`, `/status`, `/kill`, `/kill/reset`, `ARCHITECTURE.md`, `tests/test_core_m0.py`
 - [x] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
-- [ ] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
+- [x] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
 - [ ] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
 - [ ] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
 - [ ] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
@@ -25,3 +25,7 @@
 ## P1 (M1) Verification Log (2026-12-10)
 - `.\.venv\Scripts\pytest.exe -v tests\test_core_m1.py`: **3 passed in 2.16s** (embedding fallback, memory round-trip + dedupe + read-only `memory.json` import, 5-bullet sourced `/brief` + `/core/memory` + `/core/remember` + `/core/recall`).
 - `.\.venv\Scripts\pytest.exe -q`: **58 passed** (55 prior + 3 P1 tests).
+
+## P2 (M2) Verification Log (2026-12-10)
+- `.\.venv\Scripts\pytest.exe -v tests\test_core_m2.py`: **5 passed in 3.68s** (JSON repair, organize temp folder dry-run->approve, summarize local PDF, draft reply + high-risk block + shell deny-list, budget caps + mid-run kill `< 2s`).
+- `.\.venv\Scripts\pytest.exe -q`: **63 passed** (58 prior + 5 P2 tests).

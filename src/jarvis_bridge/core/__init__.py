@@ -7,21 +7,32 @@ from jarvis_bridge.core.brief import BriefBullet, BriefWriter, SecondBrainNote, 
 from jarvis_bridge.core.db import CoreDatabase
 from jarvis_bridge.core.embeddings import EmbeddingClient
 from jarvis_bridge.core.kill_switch import KillStatus, KillSwitch
+from jarvis_bridge.core.llm import LlmClient, LlmError, LlmResponse
+from jarvis_bridge.core.loop import AgentLoop, GoalManager, GoalRecord
 from jarvis_bridge.core.memory import MemoryKind, MemoryMatch, MemoryRecord, MemoryStore
+from jarvis_bridge.core.tools import ToolRegistry, ToolSpec
 
 __all__ = [
+    "AgentLoop",
     "AuditEntry",
     "AuditLogger",
     "BriefBullet",
     "BriefWriter",
     "CoreDatabase",
     "EmbeddingClient",
+    "GoalManager",
+    "GoalRecord",
     "KillStatus",
     "KillSwitch",
+    "LlmClient",
+    "LlmError",
+    "LlmResponse",
     "MemoryKind",
     "MemoryMatch",
     "MemoryRecord",
     "MemoryStore",
     "SecondBrainNote",
     "SecondBrainReader",
+    "ToolRegistry",
+    "ToolSpec",
 ]
