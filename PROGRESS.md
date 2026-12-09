@@ -6,7 +6,7 @@
 - [x] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
 - [x] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
 - [x] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
-- [ ] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
+- [x] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
 - [ ] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
 
 ## M0 Verification Log (2026-12-10)
@@ -37,3 +37,7 @@
 ## P4 (M4) Verification Log (2026-12-10)
 - `.\.venv\Scripts\pytest.exe -v tests\test_core_m4.py tests\test_mcp_stdio.py`: **3 passed in 6.25s** (all 12 `core.*` MCP tools + valid JSON schemas, `/mcp` HTTP JSON-RPC round-trip + `core.kill` block, `mcp-stdio` round-trip for `core.remember`/`core.recall`/`core.get_brief`/`core.set_goal`/`core.list_goals`/`core.status`, and `jarvisbridge` 37-tool `verify-stdio` handshake).
 - `.\.venv\Scripts\pytest.exe -q`: **68 passed** (66 prior + 2 P4 tests). `ruff check src tests`: **All checks passed!**
+
+## P5 (M5) Verification Log (2026-12-10)
+- `.\.venv\Scripts\python.exe tests\eval_core.py`: **EVAL SCORE: 5/5 (100.0%)** (`morning_brief`, `vip_email_nudge`, `multi_day_goal_plan`, `destructive_blocked`, `kill_mid_run`).
+- `.\.venv\Scripts\pytest.exe -q`: **72 passed** (68 prior + 4 P5 tests).

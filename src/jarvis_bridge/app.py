@@ -432,6 +432,12 @@ def create_app(
     @app.get("/status")
     def core_status() -> dict[str, object]:
         kill_state = stopper.status().to_dict()
+        metrics = db.status_metrics()
+        provider_health = {
+            **llm.provider_health,
+            "embeddings": embedder.last_backend,
+            "ollama_embeddings_online": embedder.ollama_online,
+        }
         return {
             "service": "jarvis-core",
             "version": __version__,
@@ -444,6 +450,13 @@ def create_app(
             "tables": db.table_names(),
             "table_counts": db.table_counts(),
             "pending_approvals": gate.pending_count(),
+            "approvals_pending": gate.pending_count(),
+            "runs_started": metrics["runs_started"],
+            "runs_finished": metrics["runs_finished"],
+            "runs_failed": metrics["runs_failed"],
+            "nudges": metrics["nudges"],
+            "last_error": metrics["last_error"],
+            "provider_health": provider_health,
             "recent_audit": audit.recent(limit=10),
         }
 

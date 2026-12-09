@@ -423,9 +423,15 @@ class AgentLoop:
                         break
 
                     # 5. VERIFY
+                    if self.kill_switch.is_halted():
+                        outcome = "killed"
+                        break
                     verdict, v_in, v_out = self.verify_step(step, observed)
                     tokens_in += v_in
                     tokens_out += v_out
+                    if self.kill_switch.is_halted():
+                        outcome = "killed"
+                        break
                     last_verdict = verdict
                     trace(
                         "act_verify",

@@ -1,29 +1,39 @@
 # Jarvis Core Architecture
 
-Jarvis Core extends [JarvisBridge](file:///C:/Users/jishn/Projects/JarvisBridge/README.md) on `127.0.0.1:8765` to add an autonomous, approval-gated closed loop around the existing closed-source Jarvis desktop application (`C:\Users\jishn\AppData\Local\Jarvis`).
+Jarvis Core extends [JarvisBridge](file:///C:/Users/jishn/Projects/JarvisBridge/README.md) on `127.0.0.1:8765` to provide an always-on, approval-gated autonomy layer around the closed-source Jarvis desktop app (`C:\Users\jishn\AppData\Local\Jarvis`).
 
 ## System Boundaries
-- **Zero Jarvis Modification:** `C:\Users\jishn\AppData\Local\Jarvis` and `C:\Users\jishn\Jarvis` are never modified. Jarvis Core reads only allowlisted user metadata (`settings.json`, `memory.json`, `mcp.json`) and connects to Jarvis strictly via MCP (`stdio` / loopback HTTP).
-- **Loopback Only:** FastAPI + uvicorn binds strictly to `127.0.0.1` (default port `8765`, validated by `ServiceConfig`).
-- **Global Kill Switch (< 2s):** `KillSwitch` monitors `<bridge_root>\STOP`, `C:\Users\jishn\JarvisCore\STOP`, and `POST /kill` (and MCP `core.kill` in M4).
-- **Redacted Audit Trail:** Every lifecycle event, kill trigger, tool action, and approval decision is recorded both in SQLite (`audit` table) and append-only `data/audit.jsonl` with automatic secret scrubbing.
+- **Zero Jarvis Modification:** `C:\Users\jishn\AppData\Local\Jarvis` and `C:\Users\jishn\Jarvis` are never mutated. Jarvis Core reads only `C:\Users\jishn\Jarvis\Data\memory.json` (read-only idempotent import) and exposes 12 `core.*` tools to Jarvis over MCP (`stdio` / loopback HTTP `/mcp`).
+- **Loopback Only:** FastAPI + uvicorn binds strictly to `127.0.0.1` (`ServiceConfig`).
+- **Global Kill Switch (< 2s):** `KillSwitch` monitors `<bridge_root>\STOP`, `C:\Users\jishn\JarvisCore\STOP`, `POST /kill`, and MCP `core.kill`. `AgentLoop` checks `kill_switch.wait_or_stop()` between turns and before every tool call.
+- **Approval Gate & Redacted Audit:** `low` tools execute immediately; `med` tools preview via `ApprovalGate`; `high` destructive tools (`files.delete`, `gmail.send`, `outlook.send`, `whatsapp.send`, `shell.run`) hard-block until exact `approval_id` + SHA-256 `payload_hash` approval. All events append to `data/audit.jsonl` and SQLite `audit` with secret scrubbing.
 
-## Closed-Loop Autonomy (Target M0–M6)
+## Closed-Loop Autonomy
 
 ```mermaid
 flowchart LR
-    OBS["1. Observe (Events / Second Brain / Jarvis Data)"] --> RET["2. Retrieve (SQLite Memories + Goals)"]
-    RET --> PLAN["3. Plan (LLM: Ollama Primary -> Cloud Fallback)"]
+    OBS["1. Observe (Events / Second Brain / Mail)"] --> RET["2. Retrieve (SQLite Memories + Goals)"]
+    RET --> PLAN["3. Plan (Ollama -> OpenRouter -> Gemini)"]
     PLAN --> ACT["4. Act (1 Step via ToolRegistry + ApprovalGate)"]
     ACT --> VER["5. Verify (Adversarial Evidence Check)"]
-    VER -->|"Fail -> Retry / Replan"| PLAN
+    VER -->|"Fail -> Retry / Replan / Breaker"| PLAN
     VER --> REF["6. Reflect (Store Lesson Memory)"]
-    REF --> DEC["7. Decide (Score Nudge / Voice / Wait)"]
+    REF --> DEC["7. Decide (SuggestionScorer / Voice / Wait)"]
     DEC --> BUD["8. Budget & KillCheck (<2s STOP / /kill)"]
 ```
 
-## Implemented in M0
-- **Database (`jarvis_bridge.core.db`):** SQLite WAL database initialized from `SCHEMA.sql` with all 8 tables (`goals`, `tasks`, `memories`, `events`, `nudges`, `runs`, `approvals`, `audit`).
-- **Audit (`jarvis_bridge.core.audit`):** Thread-safe append-only JSONL + SQLite audit log with `redact_value` / `redact_string`.
-- **Kill Switch (`jarvis_bridge.core.kill_switch`):** 100ms `STOP` sentinel watcher + `threading.Event` interruptible wait + `POST /kill` / `POST /kill/reset`.
-- **HTTP Endpoints (`jarvis_bridge.app`):** `GET /health`, `GET /status`, `POST /kill`, `POST /kill/reset` alongside existing `/healthz`, `/readyz`, `/approvals`, `/mcp`.
+## Module Map (`src/jarvis_bridge/core/`)
+- `db.py` + `SCHEMA.sql`: SQLite WAL database (`goals`, `tasks`, `memories`, `events`, `nudges`, `runs`, `approvals`, `audit`) with `PRAGMA user_version` migrations and `/status` metrics.
+- `audit.py`: Append-only redacted JSONL (`data/audit.jsonl`) + SQLite `audit` writer.
+- `kill_switch.py`: 100ms `STOP` sentinel watcher + `POST /kill` + interruptible waits.
+- `embeddings.py`: Ollama `/api/embeddings` with automatic fast-cooldown fallback to deterministic 128-dim hashed BoW vectors.
+- `memory.py`: `MemoryStore` (`fact|episodic|lesson|preference`) with cosine + importance + recency ranking, SHA-256 dedupe, and read-only `memory.json` import.
+- `brief.py`: `SecondBrainReader` (`_context`, `_research`, `projects`) + 5-bullet grounded `BriefWriter` (`data/briefs/brief-YYYY-MM-DD.md`).
+- `llm.py`: `LlmClient` routing `ollama -> openrouter -> gemini` with 429 exponential backoff + jitter, per-call caps, and 1 JSON repair attempt.
+- `prompts.py`: Verbatim system prompts for all 7 roles (`PROMPTS.md`).
+- `tools.py`: `ToolRegistry` wrapping existing JarvisBridge adapters + bounded `pdf.extract_text`, `files.move`, `shell.run` (deny-listed), and `web.fetch`.
+- `loop.py`: `GoalManager` + 8-step `AgentLoop` with 1 retry -> replan -> escalate, 2-failure circuit breaker, and turn/token/time budgets.
+- `suggestions.py`: `SuggestionEngine` with threshold (`0.75`), 20-min rate limit, dedupe hash, quiet hours (`22:00-07:00`), and build-silence guard.
+- `voice.py`: `VoiceEngine` (`OmniVoice -> Windows SAPI -> log_only`) reporting truthful `spoken` flags.
+- `scheduler.py`: `CoreScheduler` (`APScheduler` + `data/scheduler.db`) running 5 persistent proactive jobs.
+- `mcp_tools.py`: Registers all 12 `core.*` tools onto `MCPServer` (`stdio` + `/mcp`, 37 tools total).

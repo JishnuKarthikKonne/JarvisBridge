@@ -228,3 +228,50 @@ class CoreDatabase:
         with self.connect() as conn:
             row = conn.execute("SELECT 1 AS ok").fetchone()
         return row is not None and int(row["ok"]) == 1
+
+    def status_metrics(self) -> dict[str, object]:
+        """Return aggregated run, nudge, and last_error metrics for /status."""
+        with self.connect() as conn:
+            runs_started = int(
+                conn.execute("SELECT COUNT(*) AS c FROM runs").fetchone()["c"]
+            )
+            runs_finished = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM runs WHERE outcome = 'completed'"
+                ).fetchone()["c"]
+            )
+            runs_failed = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM runs WHERE outcome NOT IN ('running', 'completed', 'awaiting_approval')"
+                ).fetchone()["c"]
+            )
+            nudge_rows = conn.execute(
+                "SELECT status, COUNT(*) AS c FROM nudges GROUP BY status"
+            ).fetchall()
+            nudge_counts = {"pending": 0, "spoken": 0, "dismissed": 0}
+            for nr in nudge_rows:
+                nudge_counts[str(nr["status"])] = int(nr["c"])
+            nudge_counts["total"] = sum(nudge_counts.values())
+
+            err_row = conn.execute(
+                "SELECT ts, actor, action, result FROM audit "
+                "WHERE result LIKE '%error%' OR result IN ('rate_limited', 'circuit_open', 'llm_unavailable') "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        last_error = (
+            {
+                "ts": str(err_row["ts"]),
+                "actor": str(err_row["actor"]),
+                "action": str(err_row["action"]),
+                "result": str(err_row["result"]),
+            }
+            if err_row is not None
+            else None
+        )
+        return {
+            "runs_started": runs_started,
+            "runs_finished": runs_finished,
+            "runs_failed": runs_failed,
+            "nudges": nudge_counts,
+            "last_error": last_error,
+        }

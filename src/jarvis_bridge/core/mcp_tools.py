@@ -346,6 +346,8 @@ def register_core_mcp_tools(
                 "kill_switch": ctx.kill_switch.status().to_dict(),
                 "table_counts": ctx.db.table_counts(),
                 "pending_approvals": ctx.approval_gate.pending_count(),
+                "approvals_pending": ctx.approval_gate.pending_count(),
+                **ctx.db.status_metrics(),
                 "provider_health": dict(ctx.loop.llm.provider_health),
             },
         )
