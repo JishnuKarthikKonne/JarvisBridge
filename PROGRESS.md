@@ -4,7 +4,7 @@
 - [x] **M0: Scaffold** — SQLite schema (`SCHEMA.sql`), `CoreConfig`, `CoreDatabase`, `AuditLogger`, `KillSwitch`, `/health`, `/status`, `/kill`, `/kill/reset`, `ARCHITECTURE.md`, `tests/test_core_m0.py`
 - [x] **M1: Memory + Brief** — Memory store/recall, Second Brain + read-only Jarvis data reader, `/brief`
 - [x] **M2: Agent Loop** — Planner -> Executor -> Verifier -> Reflector + budgets + circuit breaker
-- [ ] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
+- [x] **M3: Scheduler + Proactivity** — APScheduler triggers, nudge scoring, local VoiceStudio/OmniVoice TTS
 - [ ] **M4: MCP Bridge** — Expose `core.*` MCP tools to Jarvis
 - [ ] **M5: Hardening** — Ollama primary routing, 429 retry/backoff fallback, redaction & eval suite
 - [ ] **M6: Handoff** — `RUNBOOK.md`, `DEMO.md`, soak test, Definition-of-Done demo
@@ -29,3 +29,7 @@
 ## P2 (M2) Verification Log (2026-12-10)
 - `.\.venv\Scripts\pytest.exe -v tests\test_core_m2.py`: **5 passed in 3.68s** (JSON repair, organize temp folder dry-run->approve, summarize local PDF, draft reply + high-risk block + shell deny-list, budget caps + mid-run kill `< 2s`).
 - `.\.venv\Scripts\pytest.exe -q`: **63 passed** (58 prior + 5 P2 tests).
+
+## P3 (M3) Verification Log (2026-12-10)
+- `.\.venv\Scripts\pytest.exe -v tests\test_core_m3.py`: **3 passed in 3.84s** (5 APScheduler persistent jobs in `scheduler.db`, VIP email nudge + spoken `< 60s`, 20-min rate limit, dedupe, quiet hours, long-build suppression, VoiceEngine fallback without false `spoken=True`).
+- `.\.venv\Scripts\pytest.exe -q`: **66 passed** (63 prior + 3 P3 tests). `ruff check src tests`: **All checks passed!**

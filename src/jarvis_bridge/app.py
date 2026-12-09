@@ -28,7 +28,10 @@ from jarvis_bridge.core.kill_switch import KillSwitch
 from jarvis_bridge.core.llm import LlmClient
 from jarvis_bridge.core.loop import AgentLoop
 from jarvis_bridge.core.memory import MemoryKind, MemoryStore
+from jarvis_bridge.core.scheduler import CoreScheduler
+from jarvis_bridge.core.suggestions import SuggestionEngine
 from jarvis_bridge.core.tools import ToolRegistry
+from jarvis_bridge.core.voice import VoiceEngine
 from jarvis_bridge.credentials import CredentialStore, create_credential_store
 from jarvis_bridge.health import HealthMonitor
 from jarvis_bridge.logging import configure_logging, log_event
@@ -101,6 +104,22 @@ class CoreApproveRequest(BaseModel):
     approval_id: str = Field(min_length=1, max_length=128)
     expected_hash: str = Field(min_length=64, max_length=64)
     approver: str = Field(default="jishn", min_length=1, max_length=64)
+
+
+class SpeakRequest(BaseModel):
+    """Request to speak text via local TTS."""
+
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class EventIngestRequest(BaseModel):
+    """Simulated or live event ingested into SuggestionEngine."""
+
+    source: str = Field(min_length=1, max_length=64)
+    event_type: str = Field(min_length=1, max_length=64)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    build_running: bool = False
+    speak: bool = True
 
 
 def build_runtime_components(
@@ -186,6 +205,8 @@ def create_app(
     memory_store: MemoryStore | None = None,
     brief_writer: BriefWriter | None = None,
     llm_client: LlmClient | None = None,
+    voice_engine: VoiceEngine | None = None,
+    enable_scheduler: bool = True,
 ) -> FastAPI:
     """Create the JarvisBridge local loopback HTTP + MCP service."""
     cfg = config or BridgeConfig()
@@ -281,6 +302,24 @@ def create_app(
         config=cfg.core.loop,
     )
     goal_mgr = loop.goals
+    suggestions = SuggestionEngine(
+        db=db,
+        llm=llm,
+        audit=audit,
+        config=cfg.core.suggestions,
+    )
+    voice = voice_engine or VoiceEngine(config=cfg.core.voice, audit=audit)
+    scheduler = CoreScheduler(
+        scheduler_db_path=cfg.core.scheduler_db_path,
+        suggestions=suggestions,
+        voice=voice,
+        brief_writer=brief,
+        goals=goal_mgr,
+        kill_switch=stopper,
+        audit=audit,
+        gmail_adapter=gmail if cfg.gmail.enabled else None,
+        enable_background_scheduler=enable_scheduler,
+    )
 
     mcp_server = create_mcp_server(
         health_monitor=monitor,
@@ -302,6 +341,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         stopper.start_watching()
+        scheduler.start()
         if cfg.core.auto_import_jarvis_memory:
             imported = memories.import_jarvis_memory_json(cfg.core.jarvis_data_dir)
             if imported["imported"] > 0:
@@ -321,6 +361,7 @@ def create_app(
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            scheduler.stop()
             stopper.stop_watching()
             audit.record(
                 actor="core",
@@ -357,6 +398,9 @@ def create_app(
     app.state.tool_registry = tools
     app.state.agent_loop = loop
     app.state.goal_manager = goal_mgr
+    app.state.suggestion_engine = suggestions
+    app.state.voice_engine = voice
+    app.state.scheduler = scheduler
 
     @app.get("/health")
     def core_health() -> dict[str, object]:
@@ -525,6 +569,32 @@ def create_app(
     def core_list_approvals(status: ApprovalStatus | None = None) -> dict[str, object]:
         tickets = [t.to_public_dict() for t in gate.list_tickets(status=status)]
         return {"count": len(tickets), "approvals": tickets}
+
+    @app.get("/core/nudges")
+    def list_nudges(status: str | None = None, limit: int = 50) -> dict[str, object]:
+        items = suggestions.list_nudges(status=status, limit=limit)
+        return {"count": len(items), "nudges": items}
+
+    @app.post("/core/nudges/{nudge_id}/dismiss")
+    def dismiss_nudge(nudge_id: str) -> dict[str, object]:
+        ok = suggestions.dismiss_nudge(nudge_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Nudge '{nudge_id}' not found.")
+        return {"ok": True, "nudge_id": nudge_id, "status": "dismissed"}
+
+    @app.post("/core/speak")
+    def speak_text(body: SpeakRequest) -> dict[str, object]:
+        return voice.speak(body.text)
+
+    @app.post("/core/events")
+    def ingest_event(body: EventIngestRequest) -> dict[str, object]:
+        return scheduler.process_event(
+            source=body.source,
+            event_type=body.event_type,
+            payload=body.payload,
+            build_running=body.build_running,
+            speak=body.speak,
+        )
 
     @app.get("/healthz")
     def healthz() -> dict[str, object]:

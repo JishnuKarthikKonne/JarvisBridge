@@ -10,7 +10,10 @@ from jarvis_bridge.core.kill_switch import KillStatus, KillSwitch
 from jarvis_bridge.core.llm import LlmClient, LlmError, LlmResponse
 from jarvis_bridge.core.loop import AgentLoop, GoalManager, GoalRecord
 from jarvis_bridge.core.memory import MemoryKind, MemoryMatch, MemoryRecord, MemoryStore
+from jarvis_bridge.core.scheduler import CoreScheduler
+from jarvis_bridge.core.suggestions import NudgeDecision, SuggestionEngine
 from jarvis_bridge.core.tools import ToolRegistry, ToolSpec
+from jarvis_bridge.core.voice import VoiceEngine
 
 __all__ = [
     "AgentLoop",
@@ -19,6 +22,7 @@ __all__ = [
     "BriefBullet",
     "BriefWriter",
     "CoreDatabase",
+    "CoreScheduler",
     "EmbeddingClient",
     "GoalManager",
     "GoalRecord",
@@ -31,8 +35,11 @@ __all__ = [
     "MemoryMatch",
     "MemoryRecord",
     "MemoryStore",
+    "NudgeDecision",
     "SecondBrainNote",
     "SecondBrainReader",
+    "SuggestionEngine",
     "ToolRegistry",
     "ToolSpec",
+    "VoiceEngine",
 ]
